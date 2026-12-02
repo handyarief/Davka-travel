@@ -1,0 +1,13 @@
+{
+  "appId": "com.davkatravel.admin",
+  "appName": "Davka Travel",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "localhost"
+  },
+  "android": {
+    "backgroundColor": "#00040f",
+    "allowMixedContent": false
+  }
+}

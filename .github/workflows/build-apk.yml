@@ -1,0 +1,182 @@
+name: Build Davka Travel APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Pilih tipe build APK"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      export_keystore:
+        description: "Sertakan file keystore di artifact (untuk simpan permanen)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Prepare www Folder from Root
+        run: |
+          mkdir -p www
+          for f in *.html *.css *.js *.png *.jpg *.jpeg *.webp *.svg *.mp4 manifest.json; do
+            if [ -f "$f" ]; then
+              cp "$f" www/
+            fi
+          done
+          ls -la www/
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install Capacitor & Add Android Platform
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Copy Custom Native Android Code
+        run: |
+          TARGET_DIR="android/app/src/main/java/com/davkatravel/admin"
+          mkdir -p "$TARGET_DIR"
+          cp native-android/MainActivity.java "$TARGET_DIR/MainActivity.java"
+          cp native-android/DavkaNativeBridge.java "$TARGET_DIR/DavkaNativeBridge.java"
+
+      - name: Patch AndroidManifest for Legacy Gallery Support
+        run: |
+          python3 - << 'EOF'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
+          perm = '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n'
+          if "WRITE_EXTERNAL_STORAGE" not in content:
+              content = content.replace("<application", perm + "    <application", 1)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+          EOF
+
+      - name: Generate Android Launcher Icons from logo.jpg
+        run: |
+          pip install --quiet pillow
+          python3 - << 'EOF'
+          import os
+          from PIL import Image
+
+          src_path = "www/logo.jpg" if os.path.exists("www/logo.jpg") else "www/1000390242.jpg"
+          img = Image.open(src_path).convert("RGBA")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          res_dir = "android/app/src/main/res"
+          for folder, (icon_sz, fg_sz) in densities.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              base = img.resize((icon_sz, icon_sz), Image.LANCZOS)
+              base.save(os.path.join(out_dir, "ic_launcher.png"))
+              base.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+              fg_canvas = Image.new("RGBA", (fg_sz, fg_sz), (255, 255, 255, 255))
+              inner_sz = int(fg_sz * 0.70)
+              inner = img.resize((inner_sz, inner_sz), Image.LANCZOS)
+              offset = (fg_sz - inner_sz) // 2
+              fg_canvas.paste(inner, (offset, offset), inner)
+              fg_canvas.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          os.makedirs(os.path.dirname(bg_xml), exist_ok=True)
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n')
+          EOF
+
+      - name: Sync Web Assets to Android
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        if: ${{ inputs.build_type == 'debug' }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          mkdir -p ../output
+          cp app/build/outputs/apk/debug/app-debug.apk ../output/DavkaTravel-debug.apk
+
+      - name: Build & Sign Release APK
+        if: ${{ inputs.build_type == 'release' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+          mkdir -p ../output
+          KS_PATH="../output/davka-release.jks"
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+          else
+            KEYSTORE_PASSWORD="davka_release_2026"
+            KEY_ALIAS="davka_key"
+            KEY_PASSWORD="davka_release_2026"
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -dname "CN=Davka Travel, OU=Admin, O=Davka Travel, L=Bekasi, ST=Jawa Barat, C=ID"
+          fi
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -v -p 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            ../output/app-release-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KS_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out ../output/DavkaTravel-release.apk \
+            ../output/app-release-aligned.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DavkaTravel-${{ inputs.build_type }}-apk
+          path: output/DavkaTravel-*.apk
+
+      - name: Upload Keystore Artifact (Optional)
+        if: ${{ inputs.build_type == 'release' && inputs.export_keystore == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DavkaTravel-keystore
+          path: output/davka-release.jks

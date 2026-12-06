@@ -1482,11 +1482,144 @@ function renderReceiptToDOM(order) {
     }
 }
 
-function captureAndShowModal(elementId) {
+function escapeHtml(val) {
+    return String(val === undefined || val === null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+window.printNikCard = function(orderId) {
+    const order = orders.find(o => o.id === orderId);
+    if (!order) return;
+    toggleLoader(true);
+    renderNikCardToDOM(order);
+    showToast("RENDER DATA NIK...");
+    setTimeout(() => { captureAndShowModal('nik-render-area', 'Davka_CekNIK'); }, 500);
+}
+
+function renderNikCardToDOM(order) {
+    const isReturnTab = (currentDetailTab === 'return' && order.tripType === 'round_trip');
+    const allPax = Array.isArray(order.passengers)
+        ? order.passengers
+        : (order.name ? [{ name: order.name, nik: order.nik || '-', dob: '', type: 'adult', direction: 'depart' }] : []);
+
+    const departPax = allPax.filter(p => !p.direction || p.direction === 'depart');
+    const returnPax = allPax.filter(p => p.direction === 'return');
+    const activePax = isReturnTab ? (returnPax.length > 0 ? returnPax : departPax) : departPax;
+
+    const accentEl = document.getElementById('nik-trip-accent');
+    const labelEl = document.getElementById('nik-trip-label');
+    const subtitleEl = document.getElementById('nik-subtitle');
+    const dateEl = document.getElementById('nik-trip-date');
+    const routeEl = document.getElementById('nik-route');
+    const trainEl = document.getElementById('nik-train');
+    const orderIdEl = document.getElementById('nik-order-id');
+    const paxCountEl = document.getElementById('nik-pax-count');
+    const paxListEl = document.getElementById('nik-pax-list');
+    const contactEl = document.getElementById('nik-contact-info');
+
+    const dateOptions = { day: 'numeric', month: 'short', year: 'numeric' };
+
+    if (isReturnTab) {
+        const retOrg = (order.returnOrigin || order.dest || 'ORG').toUpperCase();
+        const retDes = (order.returnDest || order.origin || 'DES').toUpperCase();
+        if (accentEl) accentEl.className = 'nik-trip-accent-return';
+        if (labelEl) {
+            labelEl.className = 'text-[11px] font-bold text-blue-400 uppercase tracking-widest';
+            labelEl.innerText = 'KEPULANGAN (PP)';
+        }
+        if (subtitleEl) {
+            subtitleEl.className = 'text-[11px] font-bold tracking-[0.28em] text-blue-400 uppercase mt-1';
+            subtitleEl.innerText = 'VERIFIKASI DATA NIK PENUMPANG (PULANG)';
+        }
+        if (dateEl) dateEl.innerText = order.returnDate ? new Date(order.returnDate).toLocaleDateString('id-ID', dateOptions).toUpperCase() : '-';
+        if (routeEl) routeEl.innerText = `${retOrg} → ${retDes}`;
+        if (trainEl) trainEl.innerText = (order.returnTrain || 'KERETA').toUpperCase();
+        if (orderIdEl) orderIdEl.innerText = '#' + order.id.toString().slice(-6) + '-R';
+    } else {
+        const org = (order.origin || 'ORG').toUpperCase();
+        const des = (order.dest || 'DES').toUpperCase();
+        if (accentEl) accentEl.className = 'nik-trip-accent-depart';
+        if (labelEl) {
+            labelEl.className = 'text-[11px] font-bold text-davka-orange uppercase tracking-widest';
+            labelEl.innerText = 'KEBERANGKATAN';
+        }
+        if (subtitleEl) {
+            subtitleEl.className = 'text-[11px] font-bold tracking-[0.28em] text-davka-orange uppercase mt-1';
+            subtitleEl.innerText = 'VERIFIKASI DATA NIK PENUMPANG';
+        }
+        if (dateEl) dateEl.innerText = order.date ? new Date(order.date).toLocaleDateString('id-ID', dateOptions).toUpperCase() : '-';
+        if (routeEl) routeEl.innerText = `${org} → ${des}`;
+        if (trainEl) trainEl.innerText = (order.train || 'KERETA').toUpperCase();
+        if (orderIdEl) orderIdEl.innerText = '#' + order.id.toString().slice(-6);
+    }
+
+    let adults = 0;
+    let infants = 0;
+    let listHtml = '';
+
+    activePax.forEach((p, idx) => {
+        const isInfant = p.type === 'infant';
+        if (isInfant) infants++; else adults++;
+
+        const safeName = escapeHtml((p.name || (isInfant ? 'BAYI' : 'PENUMPANG')).toUpperCase());
+        const safeNik = escapeHtml(p.nik || '-');
+        const typeBadge = isInfant
+            ? '<span class="text-[10px] font-bold bg-pink-500/20 border border-pink-500/40 text-pink-300 px-2 py-0.5 rounded uppercase tracking-wider">BAYI</span>'
+            : '<span class="text-[10px] font-bold bg-white/10 border border-white/15 text-gray-300 px-2 py-0.5 rounded uppercase tracking-wider">DEWASA</span>';
+
+        let dobHtml = '';
+        if (p.dob) {
+            const dObj = parseLocalDateOnly(p.dob);
+            const dobText = dObj
+                ? dObj.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()
+                : escapeHtml(p.dob);
+            dobHtml = `<p class="text-[11px] text-gray-400 font-bold uppercase tracking-wider mt-2"><i class="fas fa-calendar-alt ${isReturnTab ? 'text-blue-400' : 'text-davka-orange'} mr-1.5"></i>Lahir: <span class="text-white font-mono">${dobText}</span></p>`;
+        }
+
+        const numColor = isReturnTab ? 'text-blue-400' : 'text-davka-orange';
+        listHtml += `
+        <div class="nik-pax-card">
+            <div class="flex items-start justify-between gap-2">
+                <p class="text-[15px] font-black text-white uppercase leading-snug break-words">
+                    <span class="font-mono ${numColor} mr-1.5">${idx + 1}.</span>${safeName}
+                </p>
+                ${typeBadge}
+            </div>
+            <div class="nik-code-box">
+                <span class="text-[10px] text-gray-400 font-sans font-bold uppercase tracking-widest block mb-0.5">NIK / ID PENUMPANG</span>
+                <span>${safeNik}</span>
+            </div>
+            ${dobHtml}
+        </div>`;
+    });
+
+    if (!listHtml) {
+        listHtml = '<div class="nik-pax-card text-center text-xs text-gray-400 italic">Belum ada data penumpang.</div>';
+    }
+
+    let countLabel = `${adults} Dewasa`;
+    if (infants > 0) countLabel += `, ${infants} Bayi`;
+    if (paxCountEl) paxCountEl.innerText = countLabel;
+    if (paxListEl) paxListEl.innerHTML = listHtml;
+
+    const contactName = (order.contactName || (activePax[0] ? activePax[0].name : '-')).toUpperCase();
+    if (contactEl) contactEl.innerText = `PEMESAN: ${contactName}`;
+}
+
+function captureAndShowModal(elementId, fileNamePrefix = 'Davka_Ticket') {
     const el = document.getElementById(elementId);
+    if (!el) {
+        toggleLoader(false);
+        alert("Area render tidak ditemukan.");
+        return;
+    }
     html2canvas(el, { scale: 3, useCORS: true, allowTaint: true, backgroundColor: null, windowHeight: el.scrollHeight }) 
     .then(canvas => { 
-        showImageModal(canvas.toDataURL("image/jpeg", 0.95), true); 
+        showImageModal(canvas.toDataURL("image/jpeg", 0.95), true, fileNamePrefix); 
         toggleLoader(false); 
     })
     .catch(err => { console.error("Render Error:", err); toggleLoader(false); alert("Gagal render."); });
@@ -1538,12 +1671,12 @@ window.showToast = function(msg) {
     setTimeout(() => t.classList.add('opacity-0', 'translate-y-[-20px]', 'pointer-events-none'), 3000);
 }
 
-window.showImageModal = function(src, dl=false) {
+window.showImageModal = function(src, dl=false, fileNamePrefix='Davka_Ticket') {
     document.getElementById('modalImg').src = src;
     const acts = document.getElementById('modalActions'); acts.innerHTML = '';
     if(dl) {
         const btn = document.createElement('a');
-        btn.href = src; btn.download = `Davka_Ticket_${Date.now()}.jpg`; 
+        btn.href = src; btn.download = `${fileNamePrefix}_${Date.now()}.jpg`; 
         btn.className = "bg-davka-orange text-white text-xs font-bold py-2 px-4 rounded-full shadow-lg flex items-center gap-2";
         btn.innerHTML = '<i class="fas fa-download"></i> Simpan ke Galeri';
         acts.appendChild(btn);
@@ -1737,7 +1870,7 @@ window.openDetailView = function(orderId, fromPopState = false) {
     document.getElementById('detail-cost-breakdown').innerHTML = '';
     switchTab(preservedTab);
 
-    document.getElementById('btn-action-status').onclick = function() { showToast("Fitur Cek NIK aktif setelah Tahap 1D"); };
+    document.getElementById('btn-action-status').onclick = function() { printNikCard(orderId); };
     document.getElementById('btn-action-edit').onclick = function() { editOrder(orderId); };
     document.getElementById('btn-action-print').onclick = function() { printReceipt(orderId); };
     document.getElementById('btn-action-delete').onclick = function() { deleteOrder(orderId); };

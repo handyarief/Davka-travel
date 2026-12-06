@@ -20,6 +20,139 @@ let currentDetailTab = 'depart';
 let currentStep = 1;
 const totalSteps = 5;
 
+// --- ENGINE: AUTO-STATUS TERPISAH (PERGI & PULANG) ---
+function parseLocalDateOnly(dateStr) {
+    if (!dateStr) return null;
+    const m = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+        return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+    }
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return null;
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function getLegFinancialData(order, mode = 'depart') {
+    if (mode === 'return') {
+        const price = parseFloat(order.returnPrice) || 0;
+        const dp = parseFloat(order.feeReturn) || 0;
+        return {
+            price,
+            dp,
+            remaining: price - dp,
+            warDate: order.returnWarDate || null,
+            settlementMethod: order.settlementMethodReturn || '-',
+            settlementProof: order.settlementProofReturn || null,
+            paymentMethod: order.paymentMethodReturn || 'Tunai'
+        };
+    }
+    const price = parseFloat(order.price) || 0;
+    const dp = (order.feeDepart !== undefined && order.feeDepart !== null)
+        ? (parseFloat(order.feeDepart) || 0)
+        : (parseFloat(order.fee) || 0);
+    return {
+        price,
+        dp,
+        remaining: price - dp,
+        warDate: order.warDate || null,
+        settlementMethod: order.settlementMethod || '-',
+        settlementProof: order.settlementProof || null,
+        paymentMethod: order.paymentMethod || 'Tunai'
+    };
+}
+
+function computeLegStatus(order, mode = 'depart', nowRef = new Date()) {
+    const leg = getLegFinancialData(order, mode);
+    const hasMethod = Boolean(leg.settlementMethod && String(leg.settlementMethod).trim() !== '' && String(leg.settlementMethod).trim() !== '-');
+    const hasProof = Boolean(leg.settlementProof && String(leg.settlementProof).trim() !== '');
+
+    // LUNAS hanya jika sisa tagihan Rp 0, metode pelunasan terisi, dan bukti lunas ada
+    if (leg.remaining <= 0 && hasMethod && hasProof) {
+        return 'success';
+    }
+
+    // Jika belum lunas: mulai H+2 dari tanggal WAR (misal WAR tgl 10 -> mulai tgl 12) otomatis BATAL
+    const warMidnight = parseLocalDateOnly(leg.warDate);
+    if (warMidnight) {
+        const todayMidnight = new Date(nowRef.getFullYear(), nowRef.getMonth(), nowRef.getDate());
+        const diffDays = Math.round((todayMidnight.getTime() - warMidnight.getTime()) / 86400000);
+        if (diffDays >= 2) {
+            return 'cancel';
+        }
+    }
+
+    return 'pending';
+}
+
+function getStatusMeta(status) {
+    if (status === 'success') {
+        return {
+            label: 'LUNAS',
+            badgeClass: 'bg-green-500/10 border-green-500/30 text-green-400',
+            pillClass: 'border-green-500/40 text-green-400 bg-green-500/10',
+            indicatorColor: 'bg-green-500',
+            glowClass: 'hover-glow-success',
+            textNumColor: 'text-green-500'
+        };
+    }
+    if (status === 'cancel') {
+        return {
+            label: 'BATAL',
+            badgeClass: 'bg-red-500/10 border-red-500/30 text-red-400',
+            pillClass: 'border-red-500/40 text-red-400 bg-red-500/10',
+            indicatorColor: 'bg-red-500',
+            glowClass: 'hover-glow-cancel',
+            textNumColor: 'text-red-500'
+        };
+    }
+    return {
+        label: 'PENDING',
+        badgeClass: 'bg-orange-500/10 border-orange-500/30 text-orange-400',
+        pillClass: 'border-orange-500/40 text-orange-400 bg-orange-500/10',
+        indicatorColor: 'bg-orange-500',
+        glowClass: 'hover-glow-pending',
+        textNumColor: 'text-orange-500'
+    };
+}
+
+function applyDetailStatusBadge(status) {
+    const badge = document.getElementById('detail-status-badge');
+    if (!badge) return;
+    const meta = getStatusMeta(status);
+    badge.className = `px-3 py-1 rounded-full text-[10px] font-bold uppercase border ${meta.badgeClass}`;
+    badge.innerText = meta.label;
+}
+
+function syncOrdersAutoStatus(orderList) {
+    if (!Array.isArray(orderList) || orderList.length === 0) return;
+    const patches = [];
+
+    orderList.forEach(order => {
+        const nextDepartStatus = computeLegStatus(order, 'depart');
+        const patch = {};
+        if (order.status !== nextDepartStatus) {
+            order.status = nextDepartStatus;
+            patch.status = nextDepartStatus;
+        }
+        if (order.tripType === 'round_trip') {
+            const nextReturnStatus = computeLegStatus(order, 'return');
+            if (order.statusReturn !== nextReturnStatus) {
+                order.statusReturn = nextReturnStatus;
+                patch.statusReturn = nextReturnStatus;
+            }
+        }
+        if (Object.keys(patch).length > 0) {
+            patches.push({ id: order.id, patch });
+        }
+    });
+
+    if (patches.length > 0) {
+        Promise.allSettled(
+            patches.map(item => supabase.from('orders').update(item.patch).eq('id', item.id))
+        ).catch(err => console.error("Auto-status sync error:", err));
+    }
+}
+
 // --- INIT SYSTEM ---
 document.addEventListener('DOMContentLoaded', async () => {
     const splash = document.getElementById('splash-screen');
@@ -208,38 +341,25 @@ window.switchTab = function(tabName) {
 function renderDetailFinancials(mode) {
     if(!currentDetailOrder) return;
     const order = currentDetailOrder;
+    const activeMode = (mode === 'return' && order.tripType === 'round_trip') ? 'return' : 'depart';
+    const leg = getLegFinancialData(order, activeMode);
+    const legStatus = computeLegStatus(order, activeMode);
+    const statusMeta = getStatusMeta(legStatus);
 
-    let price = 0;
-    let dp = 0;
-    let remaining = 0;
-    let method = '-';
-    let label = '';
-    let themeColor = '';
-    let themeBorder = '';
+    const price = leg.price;
+    const dp = leg.dp;
+    const remaining = leg.remaining;
+    const method = leg.paymentMethod;
+    const label = activeMode === 'depart' ? 'Pergi' : 'Pulang';
+    const themeColor = activeMode === 'depart' ? 'text-davka-orange' : 'text-blue-400';
+    const themeBorder = activeMode === 'depart' ? 'border-white/10' : 'border-blue-500/30';
 
-    if(mode === 'depart') {
-        price = order.price || 0;
-        dp = (order.feeDepart !== undefined) ? order.feeDepart : (order.fee || 0);
-        method = order.paymentMethod || 'Tunai';
-        label = 'Pergi';
-        themeColor = 'text-davka-orange';
-        themeBorder = 'border-white/10';
-    } else {
-        price = order.returnPrice || 0;
-        dp = order.feeReturn || 0;
-        method = order.paymentMethodReturn || 'Tunai';
-        label = 'Pulang';
-        themeColor = 'text-blue-400';
-        themeBorder = 'border-blue-500/30';
-    }
-
-    remaining = price - dp;
-    if (order.status === 'success') remaining = 0;
+    applyDetailStatusBadge(legStatus);
 
     const html = `
     <div class="bg-davka-bg border ${themeBorder} rounded-xl p-3 mb-2 animate-scale-up">
         <div class="flex items-center gap-2 mb-2 border-b ${themeBorder} pb-2">
-            <i class="fas ${mode === 'depart' ? 'fa-train' : 'fa-exchange-alt'} ${themeColor} text-xs"></i>
+            <i class="fas ${activeMode === 'depart' ? 'fa-train' : 'fa-exchange-alt'} ${themeColor} text-xs"></i>
             <span class="text-[10px] font-bold text-gray-300 uppercase">Rincian ${label}</span>
         </div>
         <div class="flex justify-between items-center mb-1">
@@ -256,8 +376,8 @@ function renderDetailFinancials(mode) {
         </div>
         <div class="flex justify-between items-end mt-2">
             <p class="text-[9px] text-gray-600 italic">Via: ${method}</p>
-            <div class="px-2 py-0.5 rounded ${remaining <= 0 ? 'bg-green-500/20 text-green-400 border border-green-500/30' : 'bg-red-500/20 text-red-400 border border-red-500/30'}">
-                <p class="text-[8px] font-bold uppercase">${remaining <= 0 ? 'LUNAS' : 'BELUM LUNAS'}</p>
+            <div class="px-2 py-0.5 rounded border ${statusMeta.badgeClass}">
+                <p class="text-[8px] font-bold uppercase">${statusMeta.label}</p>
             </div>
         </div>
     </div>
@@ -272,6 +392,30 @@ function renderDetailFinancials(mode) {
     const remEl = document.getElementById('detail-remaining');
     remEl.innerText = formatRupiah(remaining);
     remEl.className = remaining <= 0 ? "text-sm font-black text-green-500" : "text-sm font-black text-red-500";
+
+    const settlementLabelEl = document.getElementById('detail-settlement-label');
+    if (settlementLabelEl) {
+        settlementLabelEl.innerText = order.tripType === 'round_trip'
+            ? `Update Metode Pelunasan (${label})`
+            : 'Update Metode Pelunasan';
+    }
+
+    const settlementOptions = ["-", "Tunai", "Transfer CIMB Niaga", "Transfer Seabank", "Dana", "Gopay", "Ovo", "ShopeePay"];
+    const selectEl = document.getElementById('detail-settlement-select');
+    if (selectEl) {
+        const currentMethod = leg.settlementMethod || '-';
+        selectEl.innerHTML = settlementOptions.map(opt => `<option value="${opt}" ${currentMethod === opt ? 'selected' : ''}>${opt === '-' ? 'Belum Lunas' : opt}</option>`).join('');
+        selectEl.onchange = function() { updateSettlement(order.id, this.value, activeMode); };
+    }
+
+    const uploadSettlementEl = document.getElementById('detail-upload-settlement');
+    if (uploadSettlementEl) {
+        const uploadType = activeMode === 'return' ? 'settlement_return' : 'settlement';
+        const uploadLabel = order.tripType === 'round_trip'
+            ? (activeMode === 'return' ? 'Bukti Lunas Pulang' : 'Bukti Lunas Pergi')
+            : 'Bukti Lunas';
+        uploadSettlementEl.innerHTML = renderUploadBtnHTML(order.id, uploadType, leg.settlementProof, uploadLabel);
+    }
 }
 
 window.switchUploadTab = function(tabName) {
@@ -593,6 +737,7 @@ async function fetchOrders() {
         return;
     }
     orders = data || [];
+    syncOrdersAutoStatus(orders);
     renderStats();
     
     // Panggilan tanpa fitur search
@@ -612,6 +757,7 @@ async function fetchOrdersBg() {
     const { data } = await supabase.from('orders').select('*').order('created_at', { ascending: true }).limit(50);
     if(data) {
         orders = data;
+        syncOrdersAutoStatus(orders);
         renderStats();
         // Render otomatis tanpa filter search
         renderOrderList();
@@ -719,15 +865,20 @@ orderForm.addEventListener('submit', async (e) => {
             fee: (parseFloat(document.getElementById('inpFeeDepart').value) || 0) + (parseFloat(document.getElementById('inpFeeReturn').value) || 0),
             
             settlementMethod: existingOrder ? (existingOrder.settlementMethod || '-') : '-',
+            settlementMethodReturn: existingOrder ? (existingOrder.settlementMethodReturn || '-') : '-',
             transferScreenshot: transferUrl, 
             chatScreenshot: chatUrl,
             transferScreenshotReturn: transferReturnUrl,
             chatScreenshotReturn: chatReturnUrl,
             settlementProof: existingOrder ? existingOrder.settlementProof : null,
+            settlementProofReturn: existingOrder ? existingOrder.settlementProofReturn : null,
             kaiTicketFile: existingOrder ? existingOrder.kaiTicketFile : null,
             kaiTicketFileReturn: existingOrder ? existingOrder.kaiTicketFileReturn : null,
-            status: existingOrder ? existingOrder.status : 'pending'
+            status: 'pending',
+            statusReturn: null
         };
+        newOrder.status = computeLegStatus(newOrder, 'depart');
+        newOrder.statusReturn = (tripType === 'round_trip') ? computeLegStatus(newOrder, 'return') : null;
 
         const { error } = existingOrder 
             ? await supabase.from('orders').update(newOrder).eq('id', orderId)
@@ -767,20 +918,7 @@ window.deleteOrder = async function(id) {
     }
 }
 window.toggleStatus = async function(id) {
-    const index = orders.findIndex(o => o.id === id);
-    if(index === -1) return;
-
-    const current = orders[index].status;
-    const next = current === 'pending' ? 'success' : (current === 'success' ? 'cancel' : 'pending');
-    orders[index].status = next;
-    
-    // Render otomatis tanpa filter search
-    renderOrderList();
-    if(!document.getElementById('page-detail').classList.contains('hidden')) openDetailView(id, true);
-    renderStats();
-
-    try { await supabase.from('orders').update({ status: next }).eq('id', id); } 
-    catch(e) { console.error(e); }
+    showToast("Status otomatis mengikuti pelunasan & tgl WAR");
 }
 
 // MODIFIKASI FUNGSI navTo UNTUK MENDUKUNG HISTORY API & RESET WIZARD
@@ -951,23 +1089,44 @@ window.editOrder = function(id) {
     document.getElementById('btnSaveText').innerText = "UPDATE DATA";
     navTo('input');
 }
-window.updateSettlement = async function(id, newVal) {
+window.updateSettlement = async function(id, newVal, mode = 'depart') {
     toggleLoader(true);
     const index = orders.findIndex(o => o.id === id);
     if(index !== -1) {
-        const nextStatus = newVal === '-' ? 'pending' : 'success';
-        orders[index].settlementMethod = newVal;
-        orders[index].status = nextStatus;
-        
-        // Render order list tanpa pencarian
-        renderOrderList();
-        if(!document.getElementById('page-detail').classList.contains('hidden')) openDetailView(id, true); 
+        const activeMode = (mode === 'return' && orders[index].tripType === 'round_trip') ? 'return' : 'depart';
+        let updatePayload = {};
+        let nextStatus = 'pending';
 
-        renderStats(); 
+        if (activeMode === 'return') {
+            orders[index].settlementMethodReturn = newVal;
+            nextStatus = computeLegStatus(orders[index], 'return');
+            orders[index].statusReturn = nextStatus;
+            updatePayload = { settlementMethodReturn: newVal, statusReturn: nextStatus };
+        } else {
+            orders[index].settlementMethod = newVal;
+            nextStatus = computeLegStatus(orders[index], 'depart');
+            orders[index].status = nextStatus;
+            updatePayload = { settlementMethod: newVal, status: nextStatus };
+        }
+
+        renderOrderList();
+        if(!document.getElementById('page-detail').classList.contains('hidden')) openDetailView(id, true);
+        renderStats();
+
         try {
-             await supabase.from('orders').update({ settlementMethod: newVal, status: nextStatus }).eq('id', id);
-            showToast("Info Pelunasan Updated");
-        } catch(e) { console.error(e); } finally { toggleLoader(false); }
+            const { error } = await supabase.from('orders').update(updatePayload).eq('id', id);
+            if (error) throw error;
+            if (nextStatus === 'success') {
+                showToast("Status otomatis LUNAS!");
+            } else if (newVal !== '-') {
+                showToast("Metode disimpan (lengkapi DP=0 & bukti lunas)");
+            } else {
+                showToast("Info Pelunasan Updated");
+            }
+        } catch(e) {
+            console.error(e);
+            alert(`Gagal update pelunasan: ${e.message || 'Cek koneksi/kolom Supabase'}`);
+        } finally { toggleLoader(false); }
     } else toggleLoader(false);
 }
 
@@ -1079,30 +1238,56 @@ function setupHistoryUploader() {
         if (!currentUploadOrderId || !currentUploadType) return;
         const file = e.target.files[0];
         if (!file) return;
+        const targetOrderId = currentUploadOrderId;
+        const targetUploadType = currentUploadType;
         showToast("Upload gambar...");
         toggleLoader(true);
         processFile(file, async (base64Data) => {
             try {
-                const fileName = `${currentUploadOrderId}_${currentUploadType}_${Date.now()}`;
+                const fileName = `${targetOrderId}_${targetUploadType}_${Date.now()}`;
                 const publicUrl = await uploadToSupabaseStorage(base64Data, fileName);
-                const updateData = {};
-                
-                if (currentUploadType === 'settlement') updateData.settlementProof = publicUrl;
-                else if (currentUploadType === 'kai_ticket_depart') updateData.kaiTicketFile = publicUrl;
-                else if (currentUploadType === 'kai_ticket_return') updateData.kaiTicketFileReturn = publicUrl;
+                if (!publicUrl) throw new Error("Upload gambar ke storage gagal");
 
-                await supabase.from('orders').update(updateData).eq('id', currentUploadOrderId);
-                
-                const idx = orders.findIndex(o => o.id === currentUploadOrderId);
-                if(idx !== -1) {
-                     if (currentUploadType === 'settlement') orders[idx].settlementProof = publicUrl;
-                     else if (currentUploadType === 'kai_ticket_depart') orders[idx].kaiTicketFile = publicUrl;
-                     else if (currentUploadType === 'kai_ticket_return') orders[idx].kaiTicketFileReturn = publicUrl;
-                     
-                     if(!document.getElementById('page-detail').classList.contains('hidden')) openDetailView(currentUploadOrderId, true);
+                const updateData = {};
+                const idx = orders.findIndex(o => o.id === targetOrderId);
+                let toastMessage = "Tersimpan!";
+
+                if (targetUploadType === 'settlement') {
+                    updateData.settlementProof = publicUrl;
+                    if (idx !== -1) {
+                        orders[idx].settlementProof = publicUrl;
+                        const nextStatus = computeLegStatus(orders[idx], 'depart');
+                        orders[idx].status = nextStatus;
+                        updateData.status = nextStatus;
+                        if (nextStatus === 'success') toastMessage = "Bukti tersimpan — Status LUNAS!";
+                    }
+                } else if (targetUploadType === 'settlement_return') {
+                    updateData.settlementProofReturn = publicUrl;
+                    if (idx !== -1) {
+                        orders[idx].settlementProofReturn = publicUrl;
+                        const nextStatus = computeLegStatus(orders[idx], 'return');
+                        orders[idx].statusReturn = nextStatus;
+                        updateData.statusReturn = nextStatus;
+                        if (nextStatus === 'success') toastMessage = "Bukti Pulang tersimpan — LUNAS!";
+                    }
+                } else if (targetUploadType === 'kai_ticket_depart') {
+                    updateData.kaiTicketFile = publicUrl;
+                    if (idx !== -1) orders[idx].kaiTicketFile = publicUrl;
+                } else if (targetUploadType === 'kai_ticket_return') {
+                    updateData.kaiTicketFileReturn = publicUrl;
+                    if (idx !== -1) orders[idx].kaiTicketFileReturn = publicUrl;
                 }
-                showToast("Tersimpan!");
-            } catch(e) { console.error(e); alert("Gagal simpan."); } 
+
+                const { error } = await supabase.from('orders').update(updateData).eq('id', targetOrderId);
+                if (error) throw error;
+
+                renderOrderList();
+                renderStats();
+                if (idx !== -1 && !document.getElementById('page-detail').classList.contains('hidden')) {
+                    openDetailView(targetOrderId, true);
+                }
+                showToast(toastMessage);
+            } catch(e) { console.error(e); alert(`Gagal simpan: ${e.message || 'Cek koneksi internet'}`); } 
             finally {
                 currentUploadOrderId = null; currentUploadType = null;
                 historyInput.value = ''; toggleLoader(false);
@@ -1237,12 +1422,13 @@ function renderReceiptToDOM(order) {
         document.getElementById('rec-return-date-depart').innerText = order.returnDate ? new Date(order.returnDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase() : '-';
         document.getElementById('rec-return-war-date').innerText = order.returnWarDate ? new Date(order.returnWarDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase() : '-';
         
+        const retLegStatus = computeLegStatus(order, 'return');
         const stampElReturn = document.getElementById('rec-stamp-return');
-        if (order.status === 'success') stampElReturn.classList.add('visible'); else stampElReturn.classList.remove('visible');
+        if (retLegStatus === 'success') stampElReturn.classList.add('visible'); else stampElReturn.classList.remove('visible');
 
         const returnTotal = order.returnPrice || 0;
         const returnDp = order.feeReturn || 0;
-        let returnRemaining = order.status === 'success' ? 0 : returnTotal - returnDp;
+        let returnRemaining = returnTotal - returnDp;
 
         document.getElementById('rec-price-total').innerText = formatRupiah(returnTotal);
         document.getElementById('rec-price-dp').innerText = formatRupiah(returnDp);
@@ -1270,12 +1456,13 @@ function renderReceiptToDOM(order) {
         document.getElementById('rec-date-depart').innerText = order.date ? new Date(order.date).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase() : '-';
         document.getElementById('rec-war-date').innerText = order.warDate ? new Date(order.warDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase() : '-';
         
+        const depLegStatus = computeLegStatus(order, 'depart');
         const stampElDepart = document.getElementById('rec-stamp-depart');
-        if (order.status === 'success') stampElDepart.classList.add('visible'); else stampElDepart.classList.remove('visible');
+        if (depLegStatus === 'success') stampElDepart.classList.add('visible'); else stampElDepart.classList.remove('visible');
 
         const departTotal = order.price || 0;
         const departDp = (order.feeDepart !== undefined) ? order.feeDepart : (order.fee || 0);
-        let departRemaining = order.status === 'success' ? 0 : departTotal - departDp;
+        let departRemaining = departTotal - departDp;
 
         document.getElementById('rec-price-total').innerText = formatRupiah(departTotal);
         document.getElementById('rec-price-dp').innerText = formatRupiah(departDp);
@@ -1424,6 +1611,8 @@ window.openDetailView = function(orderId, fromPopState = false) {
     const order = orders.find(o => o.id === orderId);
     if (!order) return;
 
+    const isSameOrderRefresh = Boolean(fromPopState && currentDetailOrder && currentDetailOrder.id === orderId);
+    const preservedTab = (isSameOrderRefresh && order.tripType === 'round_trip' && currentDetailTab === 'return') ? 'return' : 'depart';
     currentDetailOrder = order;
 
     document.getElementById('page-list').classList.add('hidden', 'fade-out');
@@ -1440,15 +1629,7 @@ window.openDetailView = function(orderId, fromPopState = false) {
     document.getElementById('detail-contact-name').innerText = displayName;
     document.getElementById('detail-id').innerText = "#" + order.id.toString().slice(-6);
     
-    const badge = document.getElementById('detail-status-badge');
-    badge.className = "px-3 py-1 rounded-full text-[10px] font-bold uppercase border ";
-    if (order.status === 'success') {
-        badge.innerText = "LUNAS"; badge.classList.add('bg-green-500/10', 'border-green-500/30', 'text-green-400');
-    } else if (order.status === 'cancel') {
-        badge.innerText = "BATAL"; badge.classList.add('bg-red-500/10', 'border-red-500/30', 'text-red-400');
-    } else {
-        badge.innerText = "PENDING"; badge.classList.add('bg-orange-500/10', 'border-orange-500/30', 'text-orange-400');
-    }
+    applyDetailStatusBadge(computeLegStatus(order, preservedTab));
 
     document.getElementById('detail-train').innerText = order.train || '-';
     document.getElementById('detail-date').innerText = order.date ? new Date(order.date).toLocaleDateString('id-ID', {day: 'numeric', month: 'short', year: 'numeric'}) : '-';
@@ -1554,16 +1735,9 @@ window.openDetailView = function(orderId, fromPopState = false) {
     }
 
     document.getElementById('detail-cost-breakdown').innerHTML = '';
-    switchTab('depart');
+    switchTab(preservedTab);
 
-    const settlementOptions = ["-", "Tunai", "Transfer CIMB Niaga", "Transfer Seabank", "Dana", "Gopay", "Ovo", "ShopeePay"];
-    const selectEl = document.getElementById('detail-settlement-select');
-    selectEl.innerHTML = settlementOptions.map(opt => `<option value="${opt}" ${order.settlementMethod === opt ? 'selected' : ''}>${opt === '-' ? 'Belum Lunas' : opt}</option>`).join('');
-    selectEl.onchange = function() { updateSettlement(orderId, this.value); };
-
-    document.getElementById('detail-upload-settlement').innerHTML = renderUploadBtnHTML(orderId, 'settlement', order.settlementProof, 'Bukti Lunas');
-
-    document.getElementById('btn-action-status').onclick = function() { toggleStatus(orderId); };
+    document.getElementById('btn-action-status').onclick = function() { showToast("Fitur Cek NIK aktif setelah Tahap 1D"); };
     document.getElementById('btn-action-edit').onclick = function() { editOrder(orderId); };
     document.getElementById('btn-action-print').onclick = function() { printReceipt(orderId); };
     document.getElementById('btn-action-delete').onclick = function() { deleteOrder(orderId); };
@@ -1599,31 +1773,35 @@ window.renderOrderList = function() {
     });
 
     sortedOrders.forEach((order, index) => {
-        let statusColorClass = ''; 
-        let indicatorColor = ''; 
-        let glowClass = '';
-        let bgStatus = '';
-        let textNumColor = ''; 
+        const depStatus = computeLegStatus(order, 'depart');
+        const retStatus = order.tripType === 'round_trip' ? computeLegStatus(order, 'return') : null;
+        const depMeta = getStatusMeta(depStatus);
+        const retMeta = retStatus ? getStatusMeta(retStatus) : null;
 
-        if (order.status === 'success') { 
-            statusColorClass = 'border-green-500/40 text-green-400';
-            bgStatus = 'bg-green-500/10';
-            indicatorColor = 'bg-green-500'; 
-            glowClass = 'hover-glow-success';
-            textNumColor = 'text-green-500'; 
-        } else if (order.status === 'cancel') { 
-            statusColorClass = 'border-red-500/40 text-red-400';
-            bgStatus = 'bg-red-500/10';
-            indicatorColor = 'bg-red-500'; 
-            glowClass = 'hover-glow-cancel';
-            textNumColor = 'text-red-500'; 
-        } else { 
-            statusColorClass = 'border-orange-500/40 text-orange-400';
-            bgStatus = 'bg-orange-500/10';
-            indicatorColor = 'bg-orange-500'; 
-            glowClass = 'hover-glow-pending';
-            textNumColor = 'text-orange-500'; 
+        let cardOverallStatus = depStatus;
+        if (retStatus) {
+            if (depStatus === 'success' && retStatus === 'success') cardOverallStatus = 'success';
+            else if (depStatus === 'cancel' && retStatus === 'cancel') cardOverallStatus = 'cancel';
+            else if (depStatus === 'pending' || retStatus === 'pending') cardOverallStatus = 'pending';
+            else cardOverallStatus = depStatus;
         }
+        const cardMeta = getStatusMeta(cardOverallStatus);
+        const indicatorColor = cardMeta.indicatorColor;
+        const glowClass = cardMeta.glowClass;
+        const textNumColor = cardMeta.textNumColor;
+
+        const statusBadgesHtml = retMeta
+            ? `<div class="flex items-center gap-1 shrink-0 ml-2">
+                   <div class="px-1.5 py-0.5 rounded border ${depMeta.pillClass} shadow-inner">
+                       <p class="text-[8px] font-black uppercase tracking-wider">P: ${depMeta.label}</p>
+                   </div>
+                   <div class="px-1.5 py-0.5 rounded border ${retMeta.pillClass} shadow-inner">
+                       <p class="text-[8px] font-black uppercase tracking-wider">B: ${retMeta.label}</p>
+                   </div>
+               </div>`
+            : `<div class="px-2 py-0.5 rounded border ${depMeta.pillClass} shadow-inner shrink-0 ml-2">
+                   <p class="text-[8px] font-black uppercase tracking-widest">${depMeta.label}</p>
+               </div>`;
 
         const displayName = (order.contactName || order.name || 'No Name').toUpperCase();
         const displayNo = index + 1; // Ubah ke ascending order numbering
@@ -1711,9 +1889,7 @@ window.renderOrderList = function() {
                     </span>
                     <h4 class="text-[13px] font-black text-white truncate leading-tight tracking-wider drop-shadow-sm">${displayName}</h4>
                 </div>
-                <div class="px-2 py-0.5 rounded border ${statusColorClass} ${bgStatus} shadow-inner shrink-0 ml-2">
-                    <p class="text-[8px] font-black uppercase tracking-widest">${order.status}</p>
-                </div>
+                ${statusBadgesHtml}
             </div>
             
             <div class="pl-2 w-full relative z-10 inner-3d-element">
@@ -1736,15 +1912,28 @@ function renderStats() {
                 retCount = o.passengers.filter(p => p.direction === 'return').length;
             } else if (o.name) { depCount = 1; }
 
-            const paxCount = (o.tripType === 'round_trip' && retCount > 0) ? Math.max(depCount, retCount) : depCount;
+            const depStatus = computeLegStatus(o, 'depart');
+            if (depStatus === 'pending') paxPending += depCount;
+            else if (depStatus === 'success') {
+                paxSukses += depCount;
+                totalTiketTerjual += depCount;
+                totalOmset += (parseFloat(o.price) || 0);
+            } else if (depStatus === 'cancel') {
+                paxBatal += depCount;
+            }
 
-            if (o.status === 'pending') paxPending += paxCount;
-            else if (o.status === 'success') {
-                paxSukses += paxCount;
-                totalTiketTerjual += paxCount;
-                totalOmset += (parseFloat(o.price) || 0) + (parseFloat(o.returnPrice) || 0);
-            } 
-            else if (o.status === 'cancel') paxBatal += paxCount;
+            if (o.tripType === 'round_trip') {
+                const activeRetCount = retCount > 0 ? retCount : depCount;
+                const retStatus = computeLegStatus(o, 'return');
+                if (retStatus === 'pending') paxPending += activeRetCount;
+                else if (retStatus === 'success') {
+                    paxSukses += activeRetCount;
+                    totalTiketTerjual += activeRetCount;
+                    totalOmset += (parseFloat(o.returnPrice) || 0);
+                } else if (retStatus === 'cancel') {
+                    paxBatal += activeRetCount;
+                }
+            }
         });
     }
 

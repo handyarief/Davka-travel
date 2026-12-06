@@ -867,7 +867,7 @@
                      </div>
 
                      <div class="mb-4">
-                        <label class="text-[10px] text-gray-400 mb-1 block">Update Metode Pelunasan</label>
+                        <label id="detail-settlement-label" class="text-[10px] text-gray-400 mb-1 block">Update Metode Pelunasan</label>
                         <select id="detail-settlement-select" class="w-full bg-davka-bg border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-davka-orange">
                         </select>
                      </div>
@@ -878,9 +878,9 @@
                      </div>
 
                      <div class="grid grid-cols-4 gap-2 border-t border-white/10 pt-4">
-                        <button id="btn-action-status" class="col-span-1 bg-white/5 border border-white/10 rounded-xl py-3 flex flex-col items-center justify-center gap-1 hover:bg-white/10 text-gray-400 transition-all">
-                            <i class="fas fa-sync-alt text-sm"></i>
-                            <span class="text-[8px] font-bold uppercase">Status</span>
+                        <button id="btn-action-status" class="col-span-1 bg-emerald-500/10 border border-emerald-500/30 rounded-xl py-3 flex flex-col items-center justify-center gap-1 hover:bg-emerald-500/20 text-emerald-400 transition-all">
+                            <i class="fas fa-id-card text-sm"></i>
+                            <span class="text-[8px] font-bold uppercase">Cek NIK</span>
                         </button>
                          <button id="btn-action-edit" class="col-span-1 bg-blue-500/10 border border-blue-500/30 rounded-xl py-3 flex flex-col items-center justify-center gap-1 hover:bg-blue-500/20 text-blue-400 transition-all">
                             <i class="fas fa-edit text-sm"></i>
@@ -1139,6 +1139,51 @@
                 </div>
             </div>
 
+        </div>
+    </div>
+
+    <!-- ========================================================================================= -->
+    <!-- TAHAP 1B: AREA RENDER KARTU CEK NIK PENUMPANG                                             -->
+    <!-- ========================================================================================= -->
+    <div id="nik-render-area" style="width: 480px; position: fixed; left: -9999px;">
+        <div class="nik-sheet">
+            <div class="nik-header">
+                <img src="logo.jpg" crossorigin="anonymous" alt="Davka Travel" class="nik-logo">
+                <h1 class="text-2xl font-black tracking-[0.2em] text-white uppercase font-serif">DAVKA TRAVEL</h1>
+                <p class="text-[11px] font-bold tracking-[0.28em] text-davka-orange uppercase mt-1" id="nik-subtitle">VERIFIKASI DATA NIK PENUMPANG</p>
+            </div>
+
+            <div class="nik-trip-banner">
+                <div id="nik-trip-accent" class="nik-trip-accent-depart"></div>
+                <div class="pl-3">
+                    <div class="flex justify-between items-center mb-2 border-b border-dashed border-gray-700 pb-2">
+                        <span id="nik-trip-label" class="text-[11px] font-bold text-davka-orange uppercase tracking-widest">KEBERANGKATAN</span>
+                        <span id="nik-trip-date" class="text-xs font-black text-white tracking-wider">-</span>
+                    </div>
+                    <div class="flex justify-between items-center gap-2">
+                        <div class="min-w-0">
+                            <p class="text-base font-black text-white uppercase leading-tight break-words" id="nik-route">ORG &rarr; DES</p>
+                            <p class="text-[11px] text-gray-400 font-bold uppercase tracking-wider mt-1" id="nik-train">KERETA</p>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <p class="text-[10px] text-gray-400 uppercase font-bold">ID Order</p>
+                            <p class="text-sm font-mono font-black text-white" id="nik-order-id">#000000</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex justify-between items-center mb-3 px-1">
+                <p class="text-xs font-bold text-gray-300 uppercase tracking-widest"><i class="fas fa-id-card text-davka-orange mr-1.5"></i> Daftar Penumpang &amp; NIK</p>
+                <span id="nik-pax-count" class="text-[11px] font-bold text-white bg-gray-800 border border-gray-600 px-3 py-1 rounded-lg">0 Penumpang</span>
+            </div>
+
+            <div id="nik-pax-list"></div>
+
+            <div class="nik-footer">
+                <span id="nik-contact-info">PEMESAN: -</span>
+                <span>DAVKA TRAVEL</span>
+            </div>
         </div>
     </div>
 

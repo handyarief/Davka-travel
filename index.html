@@ -1187,6 +1187,93 @@
         </div>
     </div>
 
+    <!-- ========================================================================================= -->
+    <!-- TAHAP 2B: AREA RENDER NOTA KWITANSI RESMI + STEMPEL LUNAS                                 -->
+    <!-- ========================================================================================= -->
+    <div id="kwitansi-render-area" style="width: 480px; position: fixed; left: -9999px;">
+        <div class="kw-sheet">
+            <div class="kw-header">
+                <div class="kw-brand">
+                    <img src="logo.jpg" crossorigin="anonymous" alt="Davka Travel" class="kw-logo">
+                    <div>
+                        <h1 class="kw-brand-name">DAVKA TRAVEL</h1>
+                        <p class="kw-brand-sub">JASA TIKET KERETA API</p>
+                    </div>
+                </div>
+                <div class="kw-doc-meta">
+                    <p class="kw-doc-title" id="kw-doc-title">KWITANSI</p>
+                    <p class="kw-doc-id" id="kw-doc-id">#000000</p>
+                    <p class="kw-doc-date" id="kw-doc-date">-</p>
+                </div>
+            </div>
+
+            <div class="kw-section">
+                <p class="kw-section-title">Diterima Dari</p>
+                <div class="kw-info-row">
+                    <span class="kw-label">Nama Pemesan</span>
+                    <span class="kw-value" id="kw-contact-name">-</span>
+                </div>
+                <div class="kw-info-row">
+                    <span class="kw-label">No. WhatsApp</span>
+                    <span class="kw-value" id="kw-contact-phone">-</span>
+                </div>
+                <div class="kw-info-row">
+                    <span class="kw-label">Alamat</span>
+                    <span class="kw-value" id="kw-address">-</span>
+                </div>
+            </div>
+
+            <div class="kw-section">
+                <p class="kw-section-title" id="kw-trip-section-title">Rincian Keberangkatan</p>
+                <div class="kw-route-box" id="kw-route-box">
+                    <p class="kw-route-main" id="kw-route">ASAL &rarr; TUJUAN</p>
+                    <div class="kw-route-sub">
+                        <span id="kw-train">KERETA</span>
+                        <span id="kw-depart-date">-</span>
+                    </div>
+                </div>
+                <div class="kw-info-row" style="margin-top: 10px;">
+                    <span class="kw-label">Jumlah Penumpang</span>
+                    <span class="kw-value" id="kw-pax-count">1 Dewasa</span>
+                </div>
+                <div class="kw-info-row">
+                    <span class="kw-label">Tanggal War Tiket</span>
+                    <span class="kw-value" id="kw-war-date">-</span>
+                </div>
+            </div>
+
+            <div class="kw-pay-box">
+                <div class="kw-grid-2" style="align-items: center; margin-bottom: 10px;">
+                    <p class="kw-section-title" style="margin-bottom: 0;">Rincian Pembayaran</p>
+                    <span class="kw-status-pill is-pending" id="kw-status-pill">PENDING</span>
+                </div>
+                <div class="kw-pay-row">
+                    <span class="kw-pay-label">Metode Bayar</span>
+                    <span class="kw-pay-amount" id="kw-pay-method">TUNAI</span>
+                </div>
+                <div class="kw-pay-row">
+                    <span class="kw-pay-label">Total Tagihan</span>
+                    <span class="kw-pay-amount" id="kw-price-total">Rp 0</span>
+                </div>
+                <div class="kw-pay-row">
+                    <span class="kw-pay-label">Telah Dibayar</span>
+                    <span class="kw-pay-amount" id="kw-price-paid">Rp 0</span>
+                </div>
+                <div class="kw-pay-total-row">
+                    <span class="kw-pay-total-label">Sisa Tagihan</span>
+                    <span class="kw-pay-total-amount" id="kw-price-remaining">Rp 0</span>
+                </div>
+            </div>
+
+            <img id="kw-stamp-lunas" src="stampel.jpg" crossorigin="anonymous" alt="LUNAS" class="kw-stamp-overlay">
+
+            <div class="kw-footer">
+                <span id="kw-footer-note">BUKTI PEMBAYARAN RESMI</span>
+                <span>DAVKA TRAVEL</span>
+            </div>
+        </div>
+    </div>
+
     <input type="file" id="inpHistoryUpload" class="hidden" accept="image/*">
    <script type="module" src="script.js"></script>
 </body>

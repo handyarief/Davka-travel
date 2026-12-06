@@ -1363,14 +1363,109 @@ window.calcReturnH45 = function() {
         document.getElementById('inpReturnWarDate').value = d.toISOString().split('T')[0];
     }
 }
-window.printReceipt = function(orderId) {
+let cachedTransparentStampUrl = null;
+let transparentStampPromise = null;
+
+function prepareTransparentStamp(srcUrl = 'stampel.jpg') {
+    if (cachedTransparentStampUrl) {
+        return Promise.resolve(cachedTransparentStampUrl);
+    }
+    if (transparentStampPromise) {
+        return transparentStampPromise;
+    }
+
+    transparentStampPromise = new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function() {
+            try {
+                const w = img.naturalWidth || img.width;
+                const h = img.naturalHeight || img.height;
+                if (!w || !h) {
+                    resolve(srcUrl);
+                    return;
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, w, h);
+
+                const imgData = ctx.getImageData(0, 0, w, h);
+                const data = imgData.data;
+
+                for (let i = 0; i < data.length; i += 4) {
+                    const a = data[i + 3];
+                    if (a === 0) continue;
+                    const r = data[i];
+                    const g = data[i + 1];
+                    const b = data[i + 2];
+                    const minC = Math.min(r, g, b);
+                    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                    if (minC >= 232 || lum >= 238) {
+                        data[i + 3] = 0;
+                    } else if (lum > 175) {
+                        const factor = (238 - lum) / (238 - 175);
+                        data[i + 3] = Math.round(a * factor);
+                    }
+                }
+
+                ctx.putImageData(imgData, 0, 0);
+                cachedTransparentStampUrl = canvas.toDataURL('image/png');
+                resolve(cachedTransparentStampUrl);
+            } catch (err) {
+                console.warn("Transparent stamp fallback:", err);
+                resolve(srcUrl);
+            }
+        };
+        img.onerror = function() {
+            transparentStampPromise = null;
+            resolve(srcUrl);
+        };
+        img.src = srcUrl;
+    });
+
+    return transparentStampPromise;
+}
+
+function applyTransparentStampToElement(imgEl) {
+    if (!imgEl) return Promise.resolve();
+    return prepareTransparentStamp('stampel.jpg').then((cleanUrl) => {
+        return new Promise((resolve) => {
+            if (!cleanUrl || imgEl.src === cleanUrl) {
+                resolve();
+                return;
+            }
+            let settled = false;
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+            };
+            imgEl.onload = done;
+            imgEl.onerror = done;
+            imgEl.src = cleanUrl;
+            if (imgEl.complete && imgEl.naturalWidth > 0) {
+                done();
+            }
+            setTimeout(done, 800);
+        });
+    });
+}
+
+window.printReceipt = async function(orderId) {
     const order = orders.find(o => o.id === orderId);
     if (!order) return;
     toggleLoader(true);
     if (document.getElementById('kwitansi-render-area')) {
         renderKwitansiToDOM(order);
         showToast("RENDER KWITANSI...");
-        setTimeout(() => { captureAndShowModal('kwitansi-render-area', 'Davka_Kwitansi'); }, 600);
+        const stampEl = document.getElementById('kw-stamp-lunas');
+        if (stampEl && stampEl.classList.contains('visible')) {
+            await applyTransparentStampToElement(stampEl);
+        }
+        setTimeout(() => { captureAndShowModal('kwitansi-render-area', 'Davka_Kwitansi'); }, 350);
     } else {
         renderReceiptToDOM(order);
         showToast("RENDER E-TIKET...");

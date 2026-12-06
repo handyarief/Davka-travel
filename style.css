@@ -828,3 +828,304 @@ input:checked + .slider:before {
     letter-spacing: 0.15em;
     text-transform: uppercase;
 }
+/* ========================================================== */
+/* TAHAP 2A: AREA RENDER NOTA KWITANSI RESMI + STEMPEL LUNAS  */
+/* ========================================================== */
+#kwitansi-render-area {
+    position: fixed;
+    top: 0;
+    left: -9999px;
+    width: 480px;
+    z-index: -100;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+}
+
+.kw-sheet {
+    background-color: #ffffff;
+    color: #0f172a;
+    padding: 26px 24px 22px 24px;
+    position: relative;
+    overflow: hidden;
+    border-top: 8px solid #0f172a;
+    border-bottom: 6px solid #ff5400;
+}
+
+.kw-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding-bottom: 16px;
+    border-bottom: 2px solid #0f172a;
+}
+
+.kw-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.kw-logo {
+    width: 68px;
+    height: 68px;
+    border-radius: 9999px;
+    object-fit: cover;
+    border: 2px solid #cbd5e1;
+    flex-shrink: 0;
+    background-color: #ffffff;
+}
+
+.kw-brand-name {
+    font-family: 'Cinzel', serif;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    color: #0f172a;
+    line-height: 1.15;
+    text-transform: uppercase;
+}
+
+.kw-brand-sub {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: #64748b;
+    text-transform: uppercase;
+    margin-top: 3px;
+}
+
+.kw-doc-meta {
+    text-align: right;
+    flex-shrink: 0;
+}
+
+.kw-doc-title {
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: #ff5400;
+    text-transform: uppercase;
+}
+
+.kw-doc-id {
+    font-family: 'Courier Prime', monospace;
+    font-size: 15px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-top: 3px;
+}
+
+.kw-doc-date {
+    font-size: 10px;
+    font-weight: 600;
+    color: #64748b;
+    margin-top: 2px;
+    text-transform: uppercase;
+}
+
+.kw-section {
+    margin-top: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px dashed #cbd5e1;
+}
+
+.kw-section-title {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    color: #475569;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+}
+
+.kw-grid-2 {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+}
+
+.kw-info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 4px 0;
+}
+
+.kw-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    flex-shrink: 0;
+}
+
+.kw-value {
+    font-size: 12px;
+    font-weight: 800;
+    color: #0f172a;
+    text-align: right;
+    text-transform: uppercase;
+    word-break: break-word;
+}
+
+.kw-route-box {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 5px solid #ff5400;
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.kw-route-box.kw-return-accent {
+    border-left-color: #2563eb;
+}
+
+.kw-route-main {
+    font-size: 16px;
+    font-weight: 800;
+    color: #0f172a;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    line-height: 1.25;
+}
+
+.kw-route-sub {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed #cbd5e1;
+    font-size: 11px;
+    font-weight: 700;
+    color: #334155;
+    text-transform: uppercase;
+}
+
+.kw-pay-box {
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-top: 16px;
+    position: relative;
+}
+
+.kw-pay-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 0;
+    font-size: 12px;
+}
+
+.kw-pay-label {
+    font-weight: 700;
+    color: #475569;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.kw-pay-amount {
+    font-family: 'Courier Prime', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.kw-pay-total-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 2px solid #0f172a;
+}
+
+.kw-pay-total-label {
+    font-size: 13px;
+    font-weight: 800;
+    color: #0f172a;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+.kw-pay-total-amount {
+    font-family: 'Courier Prime', monospace;
+    font-size: 22px;
+    font-weight: 700;
+    color: #dc2626;
+}
+
+.kw-pay-total-amount.is-lunas {
+    color: #15803d;
+}
+
+.kw-status-pill {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    border: 1px solid #cbd5e1;
+    background-color: #f1f5f9;
+    color: #334155;
+}
+
+.kw-status-pill.is-lunas {
+    background-color: #dcfce7;
+    border-color: #86efac;
+    color: #166534;
+}
+
+.kw-status-pill.is-pending {
+    background-color: #ffedd5;
+    border-color: #fdba74;
+    color: #9a3412;
+}
+
+.kw-status-pill.is-cancel {
+    background-color: #fee2e2;
+    border-color: #fca5a5;
+    color: #991b1b;
+}
+
+.kw-stamp-overlay {
+    position: absolute;
+    right: 18px;
+    bottom: 64px;
+    width: 158px;
+    height: 158px;
+    object-fit: contain;
+    transform: rotate(-12deg);
+    opacity: 0.88;
+    pointer-events: none;
+    z-index: 20;
+    display: none;
+}
+
+.kw-stamp-overlay.visible {
+    display: block !important;
+}
+
+.kw-footer {
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10px;
+    font-weight: 700;
+    color: #64748b;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}

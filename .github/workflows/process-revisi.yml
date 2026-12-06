@@ -1,0 +1,230 @@
+name: Process Revisi ZIP
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: "Pesan commit revisi (opsional)"
+        required: false
+        default: "Apply revisi from revisi-scan.zip"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: process-revisi-main
+  cancel-in-progress: false
+
+jobs:
+  apply-revisi:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout Repository (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Verifikasi Branch dan Keberadaan revisi-scan.zip
+        run: |
+          CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+          if [ "$CURRENT_BRANCH" != "main" ]; then
+            echo "::error::Workflow hanya boleh berjalan pada branch main (saat ini: $CURRENT_BRANCH)."
+            exit 1
+          fi
+
+          if [ ! -f "revisi-scan.zip" ]; then
+            echo "::error::File revisi-scan.zip tidak ditemukan di root repository."
+            exit 1
+          fi
+
+          echo "File revisi-scan.zip ditemukan di root repository."
+
+      - name: Validasi, Ekstrak, dan Terapkan Revisi dari ZIP
+        id: apply_zip
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          import sys
+          import shutil
+          import stat
+          import tempfile
+          import zipfile
+          from pathlib import PurePosixPath
+
+          ZIP_NAME = "revisi-scan.zip"
+          DELETE_MANIFEST = ".delete-manifest.txt"
+          REPO_ROOT = os.path.realpath(os.getcwd())
+
+          FORBIDDEN_TOP_DIRS = {".git", ".github", "__MACOSX"}
+          FORBIDDEN_FILES = {
+              "revisi-scan.zip",
+              ".env",
+              ".env.local",
+              ".env.production",
+              ".DS_Store",
+              "Thumbs.db",
+          }
+
+          def fail(msg):
+              print(f"::error::{msg}")
+              sys.exit(1)
+
+          def validate_rel_path(raw_path, allow_manifest=False):
+              if not raw_path or raw_path.strip() == "":
+                  fail("Path kosong ditemukan di dalam ZIP.")
+              if "\\" in raw_path:
+                  fail(f"Path tidak valid (mengandung backslash): {raw_path}")
+              if raw_path.startswith("/") or raw_path.startswith("~"):
+                  fail(f"Path absolut ditolak: {raw_path}")
+              if ":" in raw_path.split("/")[0]:
+                  fail(f"Path mengandung drive/skema tidak valid: {raw_path}")
+
+              parts = PurePosixPath(raw_path).parts
+              if not parts:
+                  fail(f"Path tidak valid: {raw_path}")
+              for part in parts:
+                  if part in ("..", ".", ""):
+                      fail(f"Path traversal terdeteksi dan ditolak: {raw_path}")
+
+              norm = "/".join(parts)
+
+              if parts[0] in FORBIDDEN_TOP_DIRS:
+                  fail(f"Akses ke folder sensitif ditolak: {norm}")
+
+              if norm == DELETE_MANIFEST:
+                  if allow_manifest:
+                      return norm
+                  fail(f"File manifest tidak boleh disalin ke repository: {norm}")
+
+              if parts[-1] in FORBIDDEN_FILES or norm in FORBIDDEN_FILES:
+                  fail(f"File tidak diizinkan ditemukan di dalam ZIP: {norm}")
+
+              dest_real = os.path.realpath(os.path.join(REPO_ROOT, *parts))
+              if dest_real != REPO_ROOT and not dest_real.startswith(REPO_ROOT + os.sep):
+                  fail(f"Path keluar dari root repository: {norm}")
+
+              return norm
+
+          if not zipfile.is_zipfile(ZIP_NAME):
+              fail("revisi-scan.zip bukan file ZIP yang valid.")
+
+          tmp_dir = tempfile.mkdtemp(prefix="revisi_extract_")
+          staged_files = []
+          delete_targets = []
+
+          try:
+              with zipfile.ZipFile(ZIP_NAME, "r") as zf:
+                  bad_member = zf.testzip()
+                  if bad_member is not None:
+                      fail(f"File ZIP rusak/korup pada entri: {bad_member}")
+
+                  infos = zf.infolist()
+                  if not infos:
+                      fail("File revisi-scan.zip kosong.")
+
+                  for info in infos:
+                      name = info.filename
+                      # Tolak symlink
+                      unix_mode = (info.external_attr >> 16) & 0o170000
+                      if unix_mode == stat.S_IFLNK:
+                          fail(f"Symlink di dalam ZIP ditolak: {name}")
+
+                      if info.is_dir():
+                          validate_rel_path(name.rstrip("/"), allow_manifest=False)
+                          continue
+
+                      norm_path = validate_rel_path(name, allow_manifest=True)
+
+                      tmp_target = os.path.join(tmp_dir, *norm_path.split("/"))
+                      os.makedirs(os.path.dirname(tmp_target), exist_ok=True)
+                      with zf.open(info, "r") as src, open(tmp_target, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+
+                      if norm_path == DELETE_MANIFEST:
+                          with open(tmp_target, "r", encoding="utf-8") as mf:
+                              for line in mf:
+                                  entry = line.strip()
+                                  if not entry or entry.startswith("#"):
+                                      continue
+                                  del_norm = validate_rel_path(entry, allow_manifest=False)
+                                  delete_targets.append(del_norm)
+                      else:
+                          staged_files.append((norm_path, tmp_target))
+
+              if not staged_files and not delete_targets:
+                  fail("Tidak ada file revisi yang valid di dalam revisi-scan.zip.")
+
+              applied_list = []
+              for rel_path, tmp_src in staged_files:
+                  dest_path = os.path.join(REPO_ROOT, *rel_path.split("/"))
+                  os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                  shutil.copy2(tmp_src, dest_path)
+                  applied_list.append(rel_path)
+
+              deleted_list = []
+              for rel_path in delete_targets:
+                  target_path = os.path.join(REPO_ROOT, *rel_path.split("/"))
+                  if os.path.isfile(target_path):
+                      os.remove(target_path)
+                      deleted_list.append(rel_path)
+
+              print("File revisi berhasil disalin:")
+              for f in applied_list:
+                  print(f"  + {f}")
+
+              if deleted_list:
+                  print("File dihapus berdasarkan manifest tervalidasi:")
+                  for f in deleted_list:
+                      print(f"  - {f}")
+
+          finally:
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+          PYEOF
+
+      - name: Periksa Perubahan dan Hapus revisi-scan.zip
+        id: check_and_cleanup
+        run: |
+          CHANGED_FILES=$(git status --porcelain | grep -v "revisi-scan.zip" || true)
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "::error::Tidak ada perubahan konten file dari revisi-scan.zip. Proses dibatalkan agar tidak membuat commit kosong dan ZIP dipertahankan."
+            exit 1
+          fi
+
+          echo "Perubahan terdeteksi:"
+          echo "$CHANGED_FILES"
+
+          rm -f revisi-scan.zip
+          echo "revisi-scan.zip berhasil dihapus setelah validasi dan pemasangan sukses."
+
+      - name: Commit dan Push Hasil Revisi ke main
+        env:
+          COMMIT_MSG: ${{ inputs.commit_message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "::error::Tidak ada perubahan yang di-stage untuk commit."
+            exit 1
+          fi
+
+          FINAL_MSG="${COMMIT_MSG:-Apply revisi from revisi-scan.zip}"
+          git commit -m "$FINAL_MSG"
+          git push origin main
+
+      - name: Ringkasan Hasil
+        if: always()
+        run: |
+          {
+            echo "### Hasil Process Revisi ZIP"
+            echo "- **Branch:** main"
+            echo "- **Status:** ${{ job.status }}"
+            echo "- **Commit Terakhir:** $(git log -1 --oneline)"
+          } >> "$GITHUB_STEP_SUMMARY"

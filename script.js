@@ -1367,9 +1367,132 @@ window.printReceipt = function(orderId) {
     const order = orders.find(o => o.id === orderId);
     if (!order) return;
     toggleLoader(true);
-    renderReceiptToDOM(order);
-    showToast("RENDER E-TIKET...");
-    setTimeout(() => { captureAndShowModal('receipt-render-area'); }, 800);
+    if (document.getElementById('kwitansi-render-area')) {
+        renderKwitansiToDOM(order);
+        showToast("RENDER KWITANSI...");
+        setTimeout(() => { captureAndShowModal('kwitansi-render-area', 'Davka_Kwitansi'); }, 600);
+    } else {
+        renderReceiptToDOM(order);
+        showToast("RENDER E-TIKET...");
+        setTimeout(() => { captureAndShowModal('receipt-render-area'); }, 800);
+    }
+}
+
+function renderKwitansiToDOM(order) {
+    const isReturnTab = (currentDetailTab === 'return' && order.tripType === 'round_trip');
+    const activeMode = isReturnTab ? 'return' : 'depart';
+    const leg = getLegFinancialData(order, activeMode);
+    const legStatus = computeLegStatus(order, activeMode);
+    const statusMeta = getStatusMeta(legStatus);
+
+    const allPax = Array.isArray(order.passengers)
+        ? order.passengers
+        : (order.name ? [{ name: order.name, nik: order.nik || '-', type: 'adult', direction: 'depart' }] : []);
+    const departPax = allPax.filter(p => !p.direction || p.direction === 'depart');
+    const returnPax = allPax.filter(p => p.direction === 'return');
+    const activePax = isReturnTab ? (returnPax.length > 0 ? returnPax : departPax) : departPax;
+
+    let adults = 0;
+    let infants = 0;
+    activePax.forEach(p => {
+        if (p.type === 'infant') infants++;
+        else adults++;
+    });
+    let paxCountStr = `${adults} Dewasa`;
+    if (infants > 0) paxCountStr += `, ${infants} Bayi`;
+
+    const dateOptions = { day: 'numeric', month: 'short', year: 'numeric' };
+    const formatIndoDate = (val) => {
+        const d = parseLocalDateOnly(val);
+        return d ? d.toLocaleDateString('id-ID', dateOptions).toUpperCase() : '-';
+    };
+
+    const docTitleEl = document.getElementById('kw-doc-title');
+    const docIdEl = document.getElementById('kw-doc-id');
+    const docDateEl = document.getElementById('kw-doc-date');
+    const contactNameEl = document.getElementById('kw-contact-name');
+    const contactPhoneEl = document.getElementById('kw-contact-phone');
+    const addressEl = document.getElementById('kw-address');
+    const tripTitleEl = document.getElementById('kw-trip-section-title');
+    const routeBoxEl = document.getElementById('kw-route-box');
+    const routeEl = document.getElementById('kw-route');
+    const trainEl = document.getElementById('kw-train');
+    const departDateEl = document.getElementById('kw-depart-date');
+    const paxCountEl = document.getElementById('kw-pax-count');
+    const warDateEl = document.getElementById('kw-war-date');
+    const statusPillEl = document.getElementById('kw-status-pill');
+    const payMethodEl = document.getElementById('kw-pay-method');
+    const priceTotalEl = document.getElementById('kw-price-total');
+    const pricePaidEl = document.getElementById('kw-price-paid');
+    const priceRemEl = document.getElementById('kw-price-remaining');
+    const stampEl = document.getElementById('kw-stamp-lunas');
+    const footerNoteEl = document.getElementById('kw-footer-note');
+
+    const mainPaxName = activePax.length > 0 ? activePax[0].name : (order.contactName || 'PENUMPANG');
+    const issueDateStr = new Date().toLocaleDateString('id-ID', dateOptions).toUpperCase();
+
+    if (docTitleEl) {
+        docTitleEl.innerText = order.tripType === 'round_trip'
+            ? (isReturnTab ? 'KWITANSI PULANG' : 'KWITANSI PERGI')
+            : 'KWITANSI';
+    }
+    if (docIdEl) docIdEl.innerText = '#' + order.id.toString().slice(-6) + (isReturnTab ? '-R' : '');
+    if (docDateEl) docDateEl.innerText = issueDateStr;
+
+    if (contactNameEl) contactNameEl.innerText = (order.contactName || mainPaxName).toUpperCase();
+    if (contactPhoneEl) contactPhoneEl.innerText = order.contactPhone || '-';
+    if (addressEl) addressEl.innerText = (order.address || '-').toUpperCase();
+
+    if (isReturnTab) {
+        const retOrg = (order.returnOrigin || order.dest || 'ORG').toUpperCase();
+        const retDes = (order.returnDest || order.origin || 'DES').toUpperCase();
+        if (tripTitleEl) tripTitleEl.innerText = 'Rincian Kepulangan (PP)';
+        if (routeBoxEl) routeBoxEl.className = 'kw-route-box kw-return-accent';
+        if (routeEl) routeEl.innerText = `${retOrg} → ${retDes}`;
+        if (trainEl) trainEl.innerText = (order.returnTrain || 'KERETA').toUpperCase();
+        if (departDateEl) departDateEl.innerText = formatIndoDate(order.returnDate);
+        if (warDateEl) warDateEl.innerText = formatIndoDate(order.returnWarDate);
+    } else {
+        const org = (order.origin || 'ORG').toUpperCase();
+        const des = (order.dest || 'DES').toUpperCase();
+        if (tripTitleEl) tripTitleEl.innerText = 'Rincian Keberangkatan';
+        if (routeBoxEl) routeBoxEl.className = 'kw-route-box';
+        if (routeEl) routeEl.innerText = `${org} → ${des}`;
+        if (trainEl) trainEl.innerText = (order.train || 'KERETA').toUpperCase();
+        if (departDateEl) departDateEl.innerText = formatIndoDate(order.date);
+        if (warDateEl) warDateEl.innerText = formatIndoDate(order.warDate);
+    }
+
+    if (paxCountEl) paxCountEl.innerText = paxCountStr;
+
+    const hasSettlementMethod = Boolean(leg.settlementMethod && String(leg.settlementMethod).trim() !== '' && String(leg.settlementMethod).trim() !== '-');
+    const displayPayMethod = (hasSettlementMethod ? leg.settlementMethod : (leg.paymentMethod || 'TUNAI')).toUpperCase();
+
+    if (payMethodEl) payMethodEl.innerText = displayPayMethod;
+    if (priceTotalEl) priceTotalEl.innerText = formatRupiah(leg.price);
+    if (pricePaidEl) pricePaidEl.innerText = formatRupiah(leg.dp);
+    if (priceRemEl) {
+        priceRemEl.innerText = formatRupiah(leg.remaining);
+        priceRemEl.className = leg.remaining <= 0 ? 'kw-pay-total-amount is-lunas' : 'kw-pay-total-amount';
+    }
+
+    if (statusPillEl) {
+        statusPillEl.innerText = statusMeta.label;
+        if (legStatus === 'success') statusPillEl.className = 'kw-status-pill is-lunas';
+        else if (legStatus === 'cancel') statusPillEl.className = 'kw-status-pill is-cancel';
+        else statusPillEl.className = 'kw-status-pill is-pending';
+    }
+
+    if (stampEl) {
+        if (legStatus === 'success') stampEl.classList.add('visible');
+        else stampEl.classList.remove('visible');
+    }
+
+    if (footerNoteEl) {
+        if (legStatus === 'success') footerNoteEl.innerText = 'BUKTI PEMBAYARAN LUNAS';
+        else if (legStatus === 'cancel') footerNoteEl.innerText = 'STATUS PESANAN BATAL';
+        else footerNoteEl.innerText = 'BUKTI PEMBAYARAN RESMI';
+    }
 }
 
 function renderReceiptToDOM(order) {
@@ -1617,7 +1740,8 @@ function captureAndShowModal(elementId, fileNamePrefix = 'Davka_Ticket') {
         alert("Area render tidak ditemukan.");
         return;
     }
-    html2canvas(el, { scale: 3, useCORS: true, allowTaint: true, backgroundColor: null, windowHeight: el.scrollHeight }) 
+    const captureBg = elementId === 'kwitansi-render-area' ? '#ffffff' : null;
+    html2canvas(el, { scale: 3, useCORS: true, allowTaint: true, backgroundColor: captureBg, windowHeight: el.scrollHeight }) 
     .then(canvas => { 
         showImageModal(canvas.toDataURL("image/jpeg", 0.95), true, fileNamePrefix); 
         toggleLoader(false); 

@@ -1,12 +1,18 @@
 name: Process Revisi ZIP
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - '*.zip'
+      - '*.ZIP'
   workflow_dispatch:
     inputs:
       commit_message:
         description: "Pesan commit revisi (opsional)"
         required: false
-        default: "Apply revisi from revisi-scan.zip"
+        default: "Apply revisi from ZIP"
         type: string
 
 permissions:
@@ -19,7 +25,7 @@ concurrency:
 jobs:
   apply-revisi:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
 
     steps:
       - name: Checkout Repository (main)
@@ -29,7 +35,8 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - name: Verifikasi Branch dan Keberadaan revisi-scan.zip
+      - name: Verifikasi Branch dan Deteksi File ZIP di Root
+        id: detect_zips
         run: |
           CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
           if [ "$CURRENT_BRANCH" != "main" ]; then
@@ -37,18 +44,31 @@ jobs:
             exit 1
           fi
 
-          if [ ! -f "revisi-scan.zip" ]; then
-            echo "::error::File revisi-scan.zip tidak ditemukan di root repository."
-            exit 1
+          shopt -s nullglob nocaseglob
+          ZIPS=( *.zip )
+          shopt -u nullglob nocaseglob
+
+          if [ ${#ZIPS[@]} -eq 0 ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Tidak ada file .zip ditemukan di root repository."
+              exit 1
+            else
+              echo "Tidak ada file .zip di root repository (kemungkinan commit penghapusan ZIP). Dilewati dengan aman."
+              echo "has_zips=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
-          echo "File revisi-scan.zip ditemukan di root repository."
+          echo "File ZIP ditemukan di root: ${ZIPS[*]}"
+          echo "has_zips=true" >> "$GITHUB_OUTPUT"
 
-      - name: Validasi, Ekstrak, dan Terapkan Revisi dari ZIP
+      - name: Validasi, Ekstrak, dan Terapkan Semua Revisi ZIP
         id: apply_zip
+        if: steps.detect_zips.outputs.has_zips == 'true'
         run: |
           python3 - <<'PYEOF'
           import os
+          import re
           import sys
           import shutil
           import stat
@@ -56,13 +76,11 @@ jobs:
           import zipfile
           from pathlib import PurePosixPath
 
-          ZIP_NAME = "revisi-scan.zip"
           DELETE_MANIFEST = ".delete-manifest.txt"
           REPO_ROOT = os.path.realpath(os.getcwd())
 
           FORBIDDEN_TOP_DIRS = {".git", ".github", "__MACOSX"}
           FORBIDDEN_FILES = {
-              "revisi-scan.zip",
               ".env",
               ".env.local",
               ".env.production",
@@ -73,6 +91,11 @@ jobs:
           def fail(msg):
               print(f"::error::{msg}")
               sys.exit(1)
+
+          def natural_sort_key(filename):
+              stem = os.path.splitext(filename)[0].lower()
+              parts = re.split(r'(\d+)', stem)
+              return [int(p) if p.isdigit() else p for p in parts] + [filename.lower()]
 
           def validate_rel_path(raw_path, allow_manifest=False):
               if not raw_path or raw_path.strip() == "":
@@ -96,6 +119,9 @@ jobs:
               if parts[0] in FORBIDDEN_TOP_DIRS:
                   fail(f"Akses ke folder sensitif ditolak: {norm}")
 
+              if len(parts) == 1 and parts[0].lower().endswith(".zip"):
+                  fail(f"File ZIP bersarang di root tidak diizinkan: {norm}")
+
               if norm == DELETE_MANIFEST:
                   if allow_manifest:
                       return norm
@@ -110,61 +136,85 @@ jobs:
 
               return norm
 
-          if not zipfile.is_zipfile(ZIP_NAME):
-              fail("revisi-scan.zip bukan file ZIP yang valid.")
+          root_zips = [
+              f for f in os.listdir(REPO_ROOT)
+              if os.path.isfile(os.path.join(REPO_ROOT, f)) and f.lower().endswith(".zip")
+          ]
+          root_zips.sort(key=natural_sort_key)
+
+          if not root_zips:
+              fail("Tidak ada file .zip di root repository.")
+
+          print("Urutan pemrosesan ZIP:")
+          for z in root_zips:
+              print(f"  * {z}")
 
           tmp_dir = tempfile.mkdtemp(prefix="revisi_extract_")
           staged_files = []
           delete_targets = []
 
           try:
-              with zipfile.ZipFile(ZIP_NAME, "r") as zf:
-                  bad_member = zf.testzip()
-                  if bad_member is not None:
-                      fail(f"File ZIP rusak/korup pada entri: {bad_member}")
+              # Tahap 1: Validasi & ekstrak seluruh ZIP ke direktori sementara sebelum menyentuh repo
+              for zip_idx, zip_name in enumerate(root_zips):
+                  zip_path = os.path.join(REPO_ROOT, zip_name)
+                  if not zipfile.is_zipfile(zip_path):
+                      fail(f"{zip_name} bukan file ZIP yang valid.")
 
-                  infos = zf.infolist()
-                  if not infos:
-                      fail("File revisi-scan.zip kosong.")
+                  zip_tmp_dir = os.path.join(tmp_dir, f"pkg_{zip_idx}")
+                  os.makedirs(zip_tmp_dir, exist_ok=True)
 
-                  for info in infos:
-                      name = info.filename
-                      # Tolak symlink
-                      unix_mode = (info.external_attr >> 16) & 0o170000
-                      if unix_mode == stat.S_IFLNK:
-                          fail(f"Symlink di dalam ZIP ditolak: {name}")
+                  with zipfile.ZipFile(zip_path, "r") as zf:
+                      bad_member = zf.testzip()
+                      if bad_member is not None:
+                          fail(f"File ZIP {zip_name} rusak/korup pada entri: {bad_member}")
 
-                      if info.is_dir():
-                          validate_rel_path(name.rstrip("/"), allow_manifest=False)
-                          continue
+                      infos = zf.infolist()
+                      if not infos:
+                          fail(f"File {zip_name} kosong.")
 
-                      norm_path = validate_rel_path(name, allow_manifest=True)
+                      pkg_has_item = False
+                      for info in infos:
+                          name = info.filename
+                          unix_mode = (info.external_attr >> 16) & 0o170000
+                          if unix_mode == stat.S_IFLNK:
+                              fail(f"Symlink di dalam {zip_name} ditolak: {name}")
 
-                      tmp_target = os.path.join(tmp_dir, *norm_path.split("/"))
-                      os.makedirs(os.path.dirname(tmp_target), exist_ok=True)
-                      with zf.open(info, "r") as src, open(tmp_target, "wb") as dst:
-                          shutil.copyfileobj(src, dst)
+                          if info.is_dir():
+                              validate_rel_path(name.rstrip("/"), allow_manifest=False)
+                              continue
 
-                      if norm_path == DELETE_MANIFEST:
-                          with open(tmp_target, "r", encoding="utf-8") as mf:
-                              for line in mf:
-                                  entry = line.strip()
-                                  if not entry or entry.startswith("#"):
-                                      continue
-                                  del_norm = validate_rel_path(entry, allow_manifest=False)
-                                  delete_targets.append(del_norm)
-                      else:
-                          staged_files.append((norm_path, tmp_target))
+                          norm_path = validate_rel_path(name, allow_manifest=True)
+                          pkg_has_item = True
+
+                          tmp_target = os.path.join(zip_tmp_dir, *norm_path.split("/"))
+                          os.makedirs(os.path.dirname(tmp_target), exist_ok=True)
+                          with zf.open(info, "r") as src, open(tmp_target, "wb") as dst:
+                              shutil.copyfileobj(src, dst)
+
+                          if norm_path == DELETE_MANIFEST:
+                              with open(tmp_target, "r", encoding="utf-8") as mf:
+                                  for line in mf:
+                                      entry = line.strip()
+                                      if not entry or entry.startswith("#"):
+                                          continue
+                                      del_norm = validate_rel_path(entry, allow_manifest=False)
+                                      delete_targets.append(del_norm)
+                          else:
+                              staged_files.append((zip_name, norm_path, tmp_target))
+
+                      if not pkg_has_item:
+                          fail(f"Tidak ada file revisi yang valid di dalam {zip_name}.")
 
               if not staged_files and not delete_targets:
-                  fail("Tidak ada file revisi yang valid di dalam revisi-scan.zip.")
+                  fail("Tidak ada file revisi yang valid dari semua ZIP.")
 
+              # Tahap 2: Semua ZIP lolos validasi -> salin ke repository secara berurutan
               applied_list = []
-              for rel_path, tmp_src in staged_files:
+              for zip_name, rel_path, tmp_src in staged_files:
                   dest_path = os.path.join(REPO_ROOT, *rel_path.split("/"))
                   os.makedirs(os.path.dirname(dest_path), exist_ok=True)
                   shutil.copy2(tmp_src, dest_path)
-                  applied_list.append(rel_path)
+                  applied_list.append((zip_name, rel_path))
 
               deleted_list = []
               for rel_path in delete_targets:
@@ -173,9 +223,15 @@ jobs:
                       os.remove(target_path)
                       deleted_list.append(rel_path)
 
+              # Simpan daftar ZIP yang berhasil diproses agar hanya ZIP tersebut yang dihapus
+              processed_list_file = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "processed_zips.txt")
+              with open(processed_list_file, "w", encoding="utf-8") as pf:
+                  for z in root_zips:
+                      pf.write(z + "\n")
+
               print("File revisi berhasil disalin:")
-              for f in applied_list:
-                  print(f"  + {f}")
+              for z, f in applied_list:
+                  print(f"  + {f} (dari {z})")
 
               if deleted_list:
                   print("File dihapus berdasarkan manifest tervalidasi:")
@@ -186,24 +242,45 @@ jobs:
               shutil.rmtree(tmp_dir, ignore_errors=True)
           PYEOF
 
-      - name: Periksa Perubahan dan Hapus revisi-scan.zip
+      - name: Periksa Perubahan dan Hapus File ZIP yang Diproses
         id: check_and_cleanup
+        if: steps.detect_zips.outputs.has_zips == 'true'
         run: |
-          CHANGED_FILES=$(git status --porcelain | grep -v "revisi-scan.zip" || true)
+          PROCESSED_LIST="${RUNNER_TEMP:-/tmp}/processed_zips.txt"
+          if [ ! -f "$PROCESSED_LIST" ]; then
+            echo "::error::Daftar ZIP terproses tidak ditemukan."
+            exit 1
+          fi
+
+          CHANGED_FILES=$(git status --porcelain | grep -Eiv '\.zip(")?$' || true)
           if [ -z "$CHANGED_FILES" ]; then
-            echo "::error::Tidak ada perubahan konten file dari revisi-scan.zip. Proses dibatalkan agar tidak membuat commit kosong dan ZIP dipertahankan."
+            echo "::error::Tidak ada perubahan konten file dari ZIP. Proses dibatalkan agar tidak membuat commit kosong dan ZIP dipertahankan."
             exit 1
           fi
 
           echo "Perubahan terdeteksi:"
           echo "$CHANGED_FILES"
 
-          rm -f revisi-scan.zip
-          echo "revisi-scan.zip berhasil dihapus setelah validasi dan pemasangan sukses."
+          ZIP_NAMES=""
+          while IFS= read -r zfile; do
+            if [ -n "$zfile" ] && [ -f "$zfile" ]; then
+              rm -f -- "$zfile"
+              echo "ZIP dihapus setelah pemasangan sukses: $zfile"
+              if [ -z "$ZIP_NAMES" ]; then
+                ZIP_NAMES="$zfile"
+              else
+                ZIP_NAMES="$ZIP_NAMES, $zfile"
+              fi
+            fi
+          done < "$PROCESSED_LIST"
+
+          echo "zip_names=$ZIP_NAMES" >> "$GITHUB_OUTPUT"
 
       - name: Commit dan Push Hasil Revisi ke main
+        if: steps.detect_zips.outputs.has_zips == 'true'
         env:
-          COMMIT_MSG: ${{ inputs.commit_message }}
+          INPUT_COMMIT_MSG: ${{ inputs.commit_message }}
+          PROCESSED_ZIPS: ${{ steps.check_and_cleanup.outputs.zip_names }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -215,7 +292,12 @@ jobs:
             exit 1
           fi
 
-          FINAL_MSG="${COMMIT_MSG:-Apply revisi from revisi-scan.zip}"
+          if [ -n "$INPUT_COMMIT_MSG" ]; then
+            FINAL_MSG="$INPUT_COMMIT_MSG ($PROCESSED_ZIPS)"
+          else
+            FINAL_MSG="Apply revisi from ZIP: $PROCESSED_ZIPS"
+          fi
+
           git commit -m "$FINAL_MSG"
           git push origin main
 
@@ -224,7 +306,9 @@ jobs:
         run: |
           {
             echo "### Hasil Process Revisi ZIP"
+            echo "- **Event:** ${{ github.event_name }}"
             echo "- **Branch:** main"
+            echo "- **ZIP Diproses:** ${{ steps.check_and_cleanup.outputs.zip_names || 'Tidak ada' }}"
             echo "- **Status:** ${{ job.status }}"
             echo "- **Commit Terakhir:** $(git log -1 --oneline)"
           } >> "$GITHUB_STEP_SUMMARY"
